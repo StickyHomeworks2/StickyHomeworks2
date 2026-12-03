@@ -483,6 +483,23 @@
                                                 AutoToolTipPrecision="2"/>
                                     </ely:SettingsCard.Switcher>
                                 </ely:SettingsCard>
+                                <!-- 列表标记 -->
+                                <ely:SettingsCard IconGlyph="FormatListNumbered"
+                                        Header="作业前面的标记"
+                                                  Description="给每条作业前面显示数字序号还是圆点。">
+                                    <ely:SettingsCard.Switcher>
+                                        <ComboBox Foreground="{DynamicResource MaterialDesignBody}"
+                                                  HorizontalContentAlignment="Left"
+                                                  SelectedIndex="{Binding Settings.ListMarkerStyleIndex, Mode=TwoWay}">
+                                            <ComboBoxItem HorizontalContentAlignment="Left">
+                                                <ely:IconText Kind="FormatListNumbered" Text="数字序号（1. 2.）" />
+                                            </ComboBoxItem>
+                                            <ComboBoxItem HorizontalContentAlignment="Left">
+                                                <ely:IconText Kind="CircleSmall" Text="圆点（•）" />
+                                            </ComboBoxItem>
+                                        </ComboBox>
+                                    </ely:SettingsCard.Switcher>
+                                </ely:SettingsCard>
                                 <!-- 窗口置底 -->
                                 <ely:SettingsCard IconGlyph="LayersOutline"
                                         Header="窗口置底"

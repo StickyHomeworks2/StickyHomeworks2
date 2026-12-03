@@ -438,8 +438,45 @@ public class Settings : ObservableRecipient
         }
     }
 
+    #endregion
+
+    #region 列表标记（数字序号 / 圆点）
+
+    private bool _isNumberedList = true;
+
+    /// <summary>
+    /// 作业前面的标记：true 用数字序号（1. 2.），false 用圆点。
+    /// </summary>
+    public bool IsNumberedList
+    {
+        get => _isNumberedList;
+        set
+        {
+            if (value == _isNumberedList) return;
+            _isNumberedList = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(ListMarkerStyleIndex));
+        }
+    }
+
+    /// <summary>
+    /// 下拉框用的索引：0 = 数字序号，1 = 圆点。只用于界面绑定，不单独存储。
+    /// </summary>
+    [JsonIgnore]
+    public int ListMarkerStyleIndex
+    {
+        get => _isNumberedList ? 0 : 1;
+        set
+        {
+            var numbered = value == 0;
+            if (numbered == _isNumberedList) return;
+            IsNumberedList = numbered;
+            OnPropertyChanged();
+        }
+    }
 
     #endregion
+
     public bool IsDebugOptionsEnabled
     {
         get => _isDebugOptionsEnabled;
