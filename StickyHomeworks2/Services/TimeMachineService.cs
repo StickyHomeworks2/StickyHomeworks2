@@ -96,7 +96,8 @@ public class TimeMachineService : IHostedService, INotifyPropertyChanged
     {
         try
         {
-            const double scale = 1.5;
+            // 预览图放大 2.5 倍生成，查看大图时更清晰（旧备份图不受影响）。
+            const double scale = 2.5;
             var width = (int)(listView.ActualWidth * scale + 100);
             var height = (int)(listView.ActualHeight * scale + 100);
 

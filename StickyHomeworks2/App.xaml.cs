@@ -109,6 +109,8 @@ public partial class App : AppEx
         lifetime.ApplicationStopping.Register(() => Logger.LogInformation("应用正在停止"));
         lifetime.ApplicationStopped.Register(() => Logger.LogInformation("应用已停止"));
 
+        AppDomain.CurrentDomain.ProcessExit += OnAppDomainProcessExit;
+
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
             if (args.ExceptionObject is Exception ex)
@@ -143,6 +145,48 @@ public partial class App : AppEx
         cw.CrashInfo = e.Exception.ToString();
         cw.Exception = e.Exception;
         cw.OpenWindow();
+    }
+
+    /// <summary>退出前把编辑框里尚未写回模型的正文和待写盘的数据强制落盘。</summary>
+    private void FlushBeforeExit()
+    {
+        try
+        {
+            GetService<HomeworkEditWindow>().FlushEditingToModel();
+            GetService<ProfileService>().FlushPendingSave();
+            GetService<ProfileService>().SaveProfile();
+        }
+        catch (Exception ex)
+        {
+            Logger?.LogWarning(ex, "退出前保存失败");
+        }
+    }
+
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        FlushBeforeExit();
+        base.OnSessionEnding(e);
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        FlushBeforeExit();
+        base.OnExit(e);
+    }
+
+    private void OnAppDomainProcessExit(object? sender, EventArgs e)
+    {
+        try
+        {
+            if (Dispatcher.CheckAccess())
+                FlushBeforeExit();
+            else
+                Dispatcher.Invoke(new Action(FlushBeforeExit), DispatcherPriority.Send);
+        }
+        catch
+        {
+            // 退出阶段无法再等待：尽力而为。
+        }
     }
 
     public static void ReleaseLock()

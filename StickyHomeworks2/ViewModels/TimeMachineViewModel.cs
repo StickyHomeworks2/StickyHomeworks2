@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using CommunityToolkit.Mvvm.ComponentModel;
 using StickyHomeworks.Models;
 using StickyHomeworks.Services;
@@ -13,8 +14,31 @@ public class TimeMachineViewModel : ObservableRecipient
     private bool _isDeleteDialogOpen;
     private bool _isClearAllDialogOpen;
     private string _statusMessage = "";
+    private BackupInfo? _previewBackup;
+    private bool _isPreviewDialogOpen;
+    private bool _hasPreviewImage;
 
     public ObservableCollection<BackupInfo> Backups => _timeMachineService.Backups;
+
+    /// <summary>正在大图预览的备份。</summary>
+    public BackupInfo? PreviewBackup
+    {
+        get => _previewBackup;
+        set => SetProperty(ref _previewBackup, value);
+    }
+
+    public bool IsPreviewDialogOpen
+    {
+        get => _isPreviewDialogOpen;
+        set => SetProperty(ref _isPreviewDialogOpen, value);
+    }
+
+    /// <summary>该备份的预览图文件是否存在。</summary>
+    public bool HasPreviewImage
+    {
+        get => _hasPreviewImage;
+        set => SetProperty(ref _hasPreviewImage, value);
+    }
     public BackupInfo? SelectedBackup
     {
         get => _selectedBackup;
@@ -98,6 +122,20 @@ public class TimeMachineViewModel : ObservableRecipient
         _timeMachineService.ClearAllBackups();
         SelectedBackup = null;
     }
+    public void OpenPreview(BackupInfo backup)
+    {
+        PreviewBackup = backup;
+        HasPreviewImage = !string.IsNullOrWhiteSpace(backup.PreviewImageFileName)
+                          && File.Exists(Path.Combine("./backups", backup.PreviewImageFileName));
+        IsPreviewDialogOpen = true;
+    }
+
+    public void ClosePreview()
+    {
+        IsPreviewDialogOpen = false;
+        PreviewBackup = null;
+    }
+
     public void ShowConfirmDialog() => IsConfirmDialogOpen = SelectedBackup != null;
     public void CancelConfirmDialog() => IsConfirmDialogOpen = false;
     public void ShowDeleteDialog() => IsDeleteDialogOpen = SelectedBackup != null;

@@ -31,6 +31,12 @@ public class RichTextBoxBindingBehavior : Behavior<RichTextBox>
     private int _applyXamlDepth;
     internal bool SuppressDocumentXamlApply { get; set; }
 
+    /// <summary>
+    /// DocumentXaml 是否已经成功应用到过一次控件文档。
+    /// 用来区分「文档还没装载好（不能拿空文档覆盖原内容）」与「用户真的把内容删空了（应当保存）」。
+    /// </summary>
+    public bool HasAppliedDocument { get; private set; }
+
     private sealed class ImageReferenceEqualityComparer : IEqualityComparer<Image>
     {
         public bool Equals(Image? x, Image? y) => ReferenceEquals(x, y);
@@ -176,6 +182,7 @@ public class RichTextBoxBindingBehavior : Behavior<RichTextBox>
             rtb.Document = doc;
             if (rtb.Document != null)
                 rtb.Document.IsOptimalParagraphEnabled = true;
+            b.HasAppliedDocument = true;
         }
         catch (Exception ex)
         {

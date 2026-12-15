@@ -436,6 +436,12 @@
                                     </ely:SettingsCard.Switcher>
                                 </ely:SettingsCard>
 
+                                <!-- 自动适应屏幕 -->
+                                <ely:SettingsCard IconGlyph="WindowMaximize"
+                                        Header="自动适应屏幕"
+                                                  Description="作业内容超出屏幕时，自动向屏幕内扩宽窗口，内容减少后自动复原。"
+                                                  IsOn="{Binding Settings.IsAutoFitEnabled, Mode=TwoWay}"/>
+
                             </StackPanel>
                         </ScrollViewer>
                     </TabItem>
