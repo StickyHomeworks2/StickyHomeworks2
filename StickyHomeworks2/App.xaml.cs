@@ -69,7 +69,8 @@ public partial class App : AppEx
                 services.AddSingleton<MainWindow>();
                 services.AddSingleton<HomeworkEditWindow>();
                 services.AddSingleton<CrashWindow>();
-                services.AddSingleton<WindowFocusObserverService>();
+                // TODO: 焦点监听服务（原 WindowFocusObserverService）已移除：其 WinEvent 钩子本就未启用。
+                // 恢复「切换程序时退出编辑」功能时，可在此重新注册并接入触发源（见 MainWindow 的 TODO 与 README 待办）。
                 services.AddSingleton<TimeMachineService>();
                 services.AddSingleton<ImageService>();
                 services.AddSingleton<ClassIslandIpcService>();
@@ -145,6 +146,26 @@ public partial class App : AppEx
         cw.CrashInfo = e.Exception.ToString();
         cw.Exception = e.Exception;
         cw.OpenWindow();
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        try
+        {
+            var host = Host;
+            if (host?.Services != null)
+            {
+                if (host.Services.GetService(typeof(ProfileService)) is ProfileService profileService)
+                    profileService.FlushProfileSave();
+                if (host.Services.GetService(typeof(SettingsService)) is SettingsService settingsService)
+                    settingsService.FlushSettingsSave();
+            }
+        }
+        catch
+        {
+            // 退出阶段忽略保存异常
+        }
+        base.OnExit(e);
     }
 
     public static void ReleaseLock()

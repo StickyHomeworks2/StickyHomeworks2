@@ -363,3 +363,6 @@ MigrationBackup/
 FodyWeavers.xsd
 
 .idea/*
+
+# WorkBuddy 本地工作数据（会话记忆等，非项目源码）
+.workbuddy/
