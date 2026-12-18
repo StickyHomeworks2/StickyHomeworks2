@@ -63,10 +63,10 @@ public class TimeMachineService : IHostedService, INotifyPropertyChanged
             var backupId = Guid.NewGuid().ToString("N")[..8];
             var profileFileName = $"profile_{timestamp}_{backupId}.json";
             var previewFileName = $"preview_{timestamp}_{backupId}.png";
-            if (File.Exists(AppPaths.ProfileFile))
-            {
-                File.Copy(AppPaths.ProfileFile, Path.Combine(AppPaths.BackupDirectory, profileFileName), true);
-            }
+            // 直接把内存中最新的 Profile 序列化写入备份，避免依赖尚在防抖、可能尚未落盘的 Profile.json
+            File.WriteAllText(
+                Path.Combine(AppPaths.BackupDirectory, profileFileName),
+                JsonSerializer.Serialize(_profileService.Profile));
             if (listView is { ActualWidth: > 0, ActualHeight: > 0 })
             {
                 GeneratePreviewImage(listView, Path.Combine(AppPaths.BackupDirectory, previewFileName));
@@ -140,6 +140,7 @@ public class TimeMachineService : IHostedService, INotifyPropertyChanged
 
             _profileService.Profile = profile;
             _profileService.SaveProfile();
+            _profileService.FlushProfileSave();
             _logger.LogInformation("恢复备份 {BackupId} (创建于 {BackupTime})", backup.ProfileFileName, backup.BackupTime.ToString("yyyy-MM-dd HH:mm:ss"));
 
             await Task.Delay(100);

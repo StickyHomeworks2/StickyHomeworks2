@@ -48,23 +48,19 @@ public partial class MainWindow : Window
     public event EventHandler? OnHomeworkEditorUpdated;
 
     private DispatcherTimer _setBottomTimer;
-    private readonly WindowFocusObserverService _focusObserverService;
     private readonly ClassIslandIpcService? _classIslandIpcService;
     private readonly PropertyChangedEventHandler _settingsClassIslandIpcPropertyChanged;
     private readonly ILogger<MainWindow> _logger;
 
     public MainWindow(ProfileService profileService,
                       SettingsService settingsService,
-                      WindowFocusObserverService focusObserverService,
                       ILogger<MainWindow> logger)
     {
         _logger = logger;
         ProfileService = profileService;
         SettingsService = settingsService;
         TimeMachineService = AppEx.GetService<TimeMachineService>();
-        _focusObserverService = focusObserverService;
         InitializeComponent();
-        _focusObserverService.FocusChanged += FocusObserverServiceOnFocusChanged;
         ViewModel.PropertyChanged += ViewModelOnPropertyChanged;
         ViewModel.PropertyChanging += ViewModelOnPropertyChanging;
         this.StateChanged += OnWindowStateChanged;
@@ -148,6 +144,10 @@ public partial class MainWindow : Window
         });
     }
 
+    // TODO: 切换程序时自动退出编辑模式 —— 当前无触发源，待接入后启用。
+    // 详见 README 功能清单「切换到其他程序（如全屏 PPT）时自动退出作业编辑模式，避免编辑窗遮挡」。
+    // 背景：原 WindowFocusObserverService 的焦点钩子（SetWinEventHook）本就未启用，故本方法暂未接线。
+    // 接入提示：本窗口已订阅 MainWindow_OnDeactivated，可在其中复用下方的前台进程判断逻辑。
     private void FocusObserverServiceOnFocusChanged(object? sender, EventArgs e)
     {
         if (!ViewModel.IsDrawerOpened)
@@ -429,8 +429,8 @@ public partial class MainWindow : Window
         }
 
         SavePos();
-        SettingsService.SaveSettings();
-        ProfileService.SaveProfile();
+        SettingsService.FlushSettingsSave();
+        ProfileService.FlushProfileSave();
     }
 
     private void ButtonEditTags_OnClick(object sender, RoutedEventArgs e)
@@ -444,9 +444,9 @@ public partial class MainWindow : Window
         if (ViewModel.IsFrozen) return;
         OnHomeworkEditorUpdated?.Invoke(this, EventArgs.Empty);
         ViewModel.IsCreatingMode = false;
-        _logger.LogDebug("开始编辑作业: Subject={Subject}", ViewModel.SelectedHomework.Subject);
-        if (ViewModel.SelectedHomework== null)
+        if (ViewModel.SelectedHomework == null)
             return;
+        _logger.LogDebug("开始编辑作业: Subject={Subject}", ViewModel.SelectedHomework.Subject);
         ViewModel.EditingHomework = ViewModel.SelectedHomework;
         ViewModel.IsDrawerOpened = true;
         RepositionEditingWindow();
@@ -532,8 +532,9 @@ public partial class MainWindow : Window
 
 
         }
-        catch (Exception e)
+        catch (Exception ex)
         {
+            _logger.LogDebug(ex, "定位作业编辑窗口失败");
         }
     }
 
@@ -868,7 +869,6 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        _focusObserverService.FocusChanged -= FocusObserverServiceOnFocusChanged;
         ViewModel.PropertyChanged -= ViewModelOnPropertyChanged;
         ViewModel.PropertyChanging -= ViewModelOnPropertyChanging;
         StateChanged -= OnWindowStateChanged;
