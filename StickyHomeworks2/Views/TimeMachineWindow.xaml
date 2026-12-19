@@ -125,6 +125,20 @@
                                         <Image Source="{Binding PreviewImageFileName, Converter={StaticResource PreviewPathConverter}}" 
                                                Stretch="Uniform"
                                                RenderOptions.BitmapScalingMode="HighQuality"/>
+                                        <Button HorizontalAlignment="Right"
+                                                VerticalAlignment="Bottom"
+                                                Margin="0 0 4 4"
+                                                Padding="6 2"
+                                                MinHeight="0"
+                                                Style="{StaticResource MaterialDesignFlatButton}"
+                                                Tag="{Binding}"
+                                                Click="ButtonPreviewBackup_OnClick"
+                                                ToolTip="查看大图">
+                                            <StackPanel Orientation="Horizontal">
+                                                <materialDesign:PackIcon Kind="ZoomIn" Width="16" Height="16" VerticalAlignment="Center"/>
+                                                <TextBlock Text="查看大图" FontSize="12" Margin="4 0 0 0" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
                                     </Grid>
                                 </Border>
 
@@ -227,6 +241,74 @@
             </StackPanel>
         </Grid>
 
+        <!-- 图片预览对话框 -->
+        <materialDesign:DialogHost Grid.Row="0" Grid.RowSpan="3"
+                                     Identifier="PreviewDialog"
+                                     IsOpen="{Binding ViewModel.IsPreviewDialogOpen, Mode=TwoWay}"
+                                     DialogOpened="PreviewDialog_OnDialogOpened"
+                                     DialogClosed="PreviewDialog_OnDialogClosed">
+            <materialDesign:DialogHost.DialogContent>
+                <Grid Width="1000" Height="700" Margin="16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <DockPanel Grid.Row="0" Margin="0 0 0 8">
+                        <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
+                            <materialDesign:PackIcon Kind="ZoomIn" Width="24" Height="24" VerticalAlignment="Center"/>
+                            <TextBlock Text="备份预览" Style="{StaticResource MaterialDesignHeadline6TextBlock}" Margin="8 0 0 0" VerticalAlignment="Center"/>
+                            <TextBlock Text="{Binding ViewModel.PreviewBackup.BackupTime, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}" Margin="16 0 0 0" VerticalAlignment="Center" Opacity="0.75"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <Button Style="{StaticResource MaterialDesignFlatButton}" Click="ButtonPreviewZoomOut_OnClick" ToolTip="缩小（Ctrl+滚轮）">
+                                <materialDesign:PackIcon Kind="Minus" Width="18" Height="18"/>
+                            </Button>
+                            <TextBlock x:Name="PreviewZoomText" Text="100%" MinWidth="48" TextAlignment="Center" VerticalAlignment="Center"/>
+                            <Button Style="{StaticResource MaterialDesignFlatButton}" Click="ButtonPreviewZoomIn_OnClick" ToolTip="放大（Ctrl+滚轮）">
+                                <materialDesign:PackIcon Kind="Plus" Width="18" Height="18"/>
+                            </Button>
+                            <Button Style="{StaticResource MaterialDesignFlatButton}" Margin="8 0 0 0" Click="ButtonPreviewZoomFit_OnClick" Content="适应窗口"/>
+                            <Button Style="{StaticResource MaterialDesignFlatButton}" Click="ButtonPreviewZoom100_OnClick" Content="100%"/>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <Border Grid.Row="1" Background="#FF1E1E1E" BorderThickness="1" BorderBrush="{DynamicResource MaterialDesignDivider}" ClipToBounds="True">
+                        <Grid>
+                            <TextBlock x:Name="PreviewPlaceholder"
+                                       Text="此备份没有预览图"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                       Foreground="Gray" FontSize="16"
+                                       Visibility="Collapsed"/>
+                            <ScrollViewer x:Name="PreviewScroller"
+                                          HorizontalScrollBarVisibility="Auto"
+                                          VerticalScrollBarVisibility="Auto"
+                                          PreviewMouseWheel="PreviewScroller_OnPreviewMouseWheel"
+                                          PreviewMouseLeftButtonDown="PreviewScroller_OnPreviewMouseLeftButtonDown"
+                                          PreviewMouseMove="PreviewScroller_OnPreviewMouseMove"
+                                          PreviewMouseLeftButtonUp="PreviewScroller_OnPreviewMouseLeftButtonUp"
+                                          Background="Transparent">
+                                <Image x:Name="PreviewImage"
+                                       Source="{Binding ViewModel.PreviewBackup.PreviewImageFileName, Converter={StaticResource PreviewPathConverter}}"
+                                       Stretch="Fill"
+                                       HorizontalAlignment="Left" VerticalAlignment="Top"
+                                       RenderOptions.BitmapScalingMode="HighQuality"/>
+                            </ScrollViewer>
+                        </Grid>
+                    </Border>
+
+                    <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0 12 0 0">
+                        <Button Margin="0 0 8 0" Click="ButtonPreviewRestore_OnClick">
+                            <ely:IconText Kind="Restore" Text="还原到此备份…"/>
+                        </Button>
+                        <Button Style="{StaticResource MaterialDesignPaperButton}" Click="ButtonPreviewClose_OnClick">
+                            <ely:IconText Kind="Close" Text="关闭"/>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </materialDesign:DialogHost.DialogContent>
+        </materialDesign:DialogHost>
         <!-- 还原确认对话框 -->
         <materialDesign:DialogHost Grid.Row="0" Grid.RowSpan="3"
                                      Identifier="ConfirmDialog"

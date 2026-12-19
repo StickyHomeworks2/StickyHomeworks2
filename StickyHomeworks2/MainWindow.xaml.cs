@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Runtime.InteropServices;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -48,6 +49,8 @@ public partial class MainWindow : Window
     public event EventHandler? OnHomeworkEditorUpdated;
 
     private DispatcherTimer _setBottomTimer;
+    private readonly WindowAutoFitController _autoFit;
+    private readonly PropertyChangedEventHandler _viewModelAutoFitHandler;
     private readonly WindowFocusObserverService _focusObserverService;
     private readonly ClassIslandIpcService? _classIslandIpcService;
     private readonly PropertyChangedEventHandler _settingsClassIslandIpcPropertyChanged;
@@ -64,6 +67,10 @@ public partial class MainWindow : Window
         TimeMachineService = AppEx.GetService<TimeMachineService>();
         _focusObserverService = focusObserverService;
         InitializeComponent();
+        _autoFit = new WindowAutoFitController(this, MainListView, SettingsService, ProfileService,
+            () => ViewModel.IsExpanded, () => ViewModel.IsUnlocked, _logger);
+        _viewModelAutoFitHandler = ViewModelOnPropertyChangedForAutoFit;
+        ViewModel.PropertyChanged += _viewModelAutoFitHandler;
         _focusObserverService.FocusChanged += FocusObserverServiceOnFocusChanged;
         ViewModel.PropertyChanged += ViewModelOnPropertyChanged;
         ViewModel.PropertyChanging += ViewModelOnPropertyChanging;
@@ -195,6 +202,13 @@ public partial class MainWindow : Window
             ViewModel.SelectedListBoxItem = null;
         }
     }
+    private void ViewModelOnPropertyChangedForAutoFit(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(ViewModel.IsExpanded))
+        {
+            _autoFit.NotifyExpandedChanged();
+        }
+    }
     
 
     private void ExitEditingMode(bool hard=true)
@@ -207,7 +221,14 @@ public partial class MainWindow : Window
         if (hard)
             MainListView.SelectedIndex = -1;
         ViewModel.IsDrawerOpened = false;
-        AppEx.GetService<HomeworkEditWindow>().TryClose();
+
+        // 先把编辑框里的正文写回模型，再落盘。
+        // 否则正文还留在 RichTextBox 里，写进 Profile.json 的是旧内容。
+        var editWindow = AppEx.GetService<HomeworkEditWindow>();
+        if (editWindow.IsOpened)
+            editWindow.FlushEditingToModel();
+        editWindow.TryClose();
+
         AppEx.GetService<ProfileService>().SaveProfile();
         // 仅在 hard=true 且不在还原状态时才触发备份
         if (hard && !TimeMachineService.IsRestoring)
@@ -220,48 +241,48 @@ public partial class MainWindow : Window
     private void SetPos()
     {
         GetCurrentDpi(out var dpi, out _);
-        Left = SettingsService.Settings.WindowX / dpi;
-        Top = SettingsService.Settings.WindowY / dpi;
-        Width = SettingsService.Settings.WindowWidth / dpi;
-        Height = SettingsService.Settings.WindowHeight / dpi;
+        // 通过自动适配控制器应用：它会把这次位置记为用户基准，随后把越界窗口夹回工作区。
+        _autoFit.ApplyProgrammaticRect(new AutoFitRect(
+            SettingsService.Settings.WindowX / dpi,
+            SettingsService.Settings.WindowY / dpi,
+            SettingsService.Settings.WindowWidth / dpi,
+            SettingsService.Settings.WindowHeight / dpi));
     }
 
     private void SavePos()
     {
         GetCurrentDpi(out var dpi, out _);
-        SettingsService.Settings.WindowX = Left * dpi;
-        SettingsService.Settings.WindowY = Top * dpi;
+        // 只保存用户基准，避免把自动扩宽产生的临时宽度写进设置。
+        var baseline = _autoFit.Baseline ?? new AutoFitRect(Left, Top, Width, Height);
+        SettingsService.Settings.WindowX = baseline.Left * dpi;
+        SettingsService.Settings.WindowY = baseline.Top * dpi;
         if (ViewModel.IsExpanded)
         {
-            SettingsService.Settings.WindowWidth = Width * dpi;
-            SettingsService.Settings.WindowHeight = Height * dpi;
+            SettingsService.Settings.WindowWidth = baseline.Width * dpi;
+            SettingsService.Settings.WindowHeight = baseline.Height * dpi;
         }
     }
 
     protected override void OnInitialized(EventArgs e)
     {
-        if (SettingsService.Settings.Autooutwork)
+        var expired = SettingsService.Settings.Autooutwork
+            ? ProfileService.CleanupOutdated()
+            : new List<Homework>();
+
+        ViewModel.ExpiredHomeworks = ProfileService.Profile.ExpiredHomeworks.ToList();
+        ViewModel.CanRecoverExpireHomework = ViewModel.ExpiredHomeworks.Count > 0;
+
+        if (expired.Count > 0)
         {
-            var expired = ProfileService.CleanupOutdated();
-            if (expired.Count > 0)
-            {
-                ViewModel.ExpiredHomeworks = expired;
-                ViewModel.CanRecoverExpireHomework = true;
-                ViewModel.SnackbarMessageQueue.Enqueue(
-                    $"清除了{expired.Count}条过期的作业。",
-                    "恢复",
-                    (o) => RecoverExpiredHomework(),
-                    null,
-                    false,
-                    false,
-                    TimeSpan.FromSeconds(30)
-                );
-            }
-        }
-        else
-        {
-            // 不自动清理，ExpiredHomeworks 为空
-            ViewModel.ExpiredHomeworks = new List<Homework>();
+            ViewModel.SnackbarMessageQueue.Enqueue(
+                $"清除了{expired.Count}条过期的作业。",
+                "恢复",
+                (o) => RecoverExpiredHomework(),
+                null,
+                false,
+                false,
+                TimeSpan.FromSeconds(30)
+            );
         }
 
         base.OnInitialized(e);
@@ -286,15 +307,16 @@ public partial class MainWindow : Window
     {
         if (!ViewModel.CanRecoverExpireHomework)
             return;
-        ViewModel.CanRecoverExpireHomework = false;
-        var rm = ViewModel.ExpiredHomeworks;
-        if (rm == null || rm.Count == 0) return;
+
+        var rm = ProfileService.RecoverExpiredHomeworks();
+        ViewModel.ExpiredHomeworks = ProfileService.Profile.ExpiredHomeworks.ToList();
+        ViewModel.CanRecoverExpireHomework = ViewModel.ExpiredHomeworks.Count > 0;
+        if (rm.Count == 0)
+            return;
+
         var details = string.Join(", ", rm.Select(h => h.Subject ?? "(无科目)"));
         _logger.LogInformation("恢复 {Count} 条过期作业: {Details}", rm.Count, details);
-        foreach (var i in rm)
-        {
-            ProfileService.Profile.Homeworks.Add(i);
-        }
+        ViewModel.SnackbarMessageQueue.Enqueue($"已恢复 {rm.Count} 条过期的作业（截止日期已改为今天）。");
     }
 
     protected override void OnContentRendered(EventArgs e)
@@ -428,8 +450,16 @@ public partial class MainWindow : Window
             return;
         }
 
+        // 关闭前先把编辑框里尚未镜像的正文写回模型（不能只依赖打字镜像是否已触发）。
+        var editWindow = AppEx.GetService<HomeworkEditWindow>();
+        if (editWindow.IsOpened)
+            editWindow.FlushEditingToModel();
+
         SavePos();
         SettingsService.SaveSettings();
+
+        // 关闭前强制落盘，避免最后一次改动卡在防抖计时器里丢掉。
+        ProfileService.FlushPendingSave();
         ProfileService.SaveProfile();
     }
 
@@ -569,7 +599,15 @@ public partial class MainWindow : Window
         if (ViewModel.IsUnlocked && e.LeftButton == MouseButtonState.Pressed)
         {
             SetBottom();
-            DragMove();
+            _autoFit.BeginUserDrag();
+            try
+            {
+                DragMove();
+            }
+            finally
+            {
+                _autoFit.EndUserDrag();
+            }
             SetBottom();
         }
     }
@@ -623,6 +661,8 @@ public partial class MainWindow : Window
     private void ButtonExpandingSwitcher_OnClick(object sender, RoutedEventArgs e)
     {
         SavePos();
+        // 折叠前先复原到用户基准，避免把自动扩宽出来的临时宽度带进折叠模式。
+        _autoFit.RestoreBaseline();
         ViewModel.IsExpanded = !ViewModel.IsExpanded;
         if (ViewModel.IsExpanded)
         {
@@ -642,15 +682,16 @@ public partial class MainWindow : Window
         //MainListView.SelectedIndex = -1;
     }
 
+    /// <summary>
+    /// 导出作业列表为图片。
+    /// 会按作业内容的完整尺寸渲染，因此即使内容超出当前窗口（需要滚动查看）也能完整导出。
+    /// </summary>
     private async void ButtonExport_OnClick(object sender, RoutedEventArgs e)
     {
-        
         ViewModel.IsWorking = true;
 
-      
         var dialog = new System.Windows.Forms.SaveFileDialog()
         {
-           
             Filter = "图片 (*.png)|*.png"
         };
 
@@ -658,97 +699,20 @@ public partial class MainWindow : Window
         var timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
         dialog.FileName = $"Export_{timestamp}.png";
 
-        
         if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK)
         {
             goto done;
         }
 
-        
         ExitEditingMode();
 
-      
         await Task.Yield();
 
-       
         var file = dialog.FileName;
 
-       
-        var scale = SettingsService.Settings.Scale;
-
-        
-        var listViewWidth = MainListView.ActualWidth;
-        var listViewHeight = MainListView.ActualHeight;
-
-        
-        var backgroundWidth = listViewWidth * scale + 100;
-        var backgroundHeight = listViewHeight * scale + 100;
-
-        
-        var backgroundVisual = new DrawingVisual();
-        using (var context = backgroundVisual.RenderOpen())
-        {
-            
-            var bg = (System.Windows.Media.Brush)FindResource("MaterialDesignPaper");
-
-            // 绘制背景
-            context.DrawRectangle(bg, null, new Rect(0, 0, backgroundWidth, backgroundHeight));
-        }
-
-   
-        var contentVisual = new DrawingVisual();
-        using (var context = contentVisual.RenderOpen())
-        {
-            // 创建一个新的视觉画刷
-            var brush = new VisualBrush(MainListView)
-            {
-                Stretch = Stretch.None  // 设置画刷的拉伸模式为 None
-            };
-
-          
-            context.DrawRectangle(brush, null, new Rect(50, 50, listViewWidth * scale, listViewHeight * scale));
-        }
-
-       
-        var finalVisual = new DrawingVisual();
-        using (var context = finalVisual.RenderOpen())
-        {
-            // 绘制背景
-            context.DrawDrawing(backgroundVisual.Drawing);
-            // 绘制内容
-            context.DrawDrawing(contentVisual.Drawing);
-        }
-
-     
-        var bitmap = new RenderTargetBitmap((int)backgroundWidth, (int)backgroundHeight, 96d, 96d, PixelFormats.Default);
-        bitmap.Render(finalVisual);
-
-     
-        var encoder = new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(bitmap));
-
-     
         try
         {
-            
-            using (var stream = new FileStream(file, FileMode.Create, FileAccess.Write))
-            {
-
-                encoder.Save(stream);
-                _logger.LogInformation("导出作业列表到 {FilePath} 作业数={Count} 尺寸={Width}x{Height}",
-                    file, MainListView.Items.Count, (int)bitmap.Width, (int)bitmap.Height);
-
-
-                ViewModel.SnackbarMessageQueue.Enqueue($"成功地导出到：{file}", "查看", () =>
-                {
-                    // 启动系统默认程序打开导出的文件
-                    Process.Start(new ProcessStartInfo()
-                    {
-                        FileName = file,
-                        UseShellExecute = true
-                    });
-                });
-            }
+            ExportHomeworkListToPng(file);
         }
         catch (Exception ex)
         {
@@ -762,6 +726,235 @@ public partial class MainWindow : Window
 
         // false，导出已完成
         ViewModel.IsWorking = false;
+    }
+
+    /// <summary>导出图片四周留出的空白。</summary>
+    private const double ExportPadding = 50;
+
+    private const uint MonitorDefaultToNearest = 2;
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    /// <summary>
+    /// 导出时使用的缩放倍率：按窗口所在显示器的 DPI 输出，使导出图片的清晰度与屏幕一致。
+    /// 例如 200% 缩放（192 DPI）导出为 2 倍分辨率；100% 缩放时保持 1 倍。
+    /// </summary>
+    private double GetExportScale()
+    {
+        try
+        {
+            var handle = new WindowInteropHelper(this).Handle;
+            if (handle == IntPtr.Zero)
+                return 1.0;
+
+            var monitor = MonitorFromWindow(handle, MonitorDefaultToNearest);
+            if (monitor == IntPtr.Zero)
+                return 1.0;
+
+            // 0 = MDT_EFFECTIVE_DPI
+            if (GetDpiForMonitor(monitor, 0, out var dpiX, out _) != 0 || dpiX == 0)
+                return 1.0;
+
+            var scale = dpiX / 96.0;
+            return scale > 0 && !double.IsNaN(scale) && !double.IsInfinity(scale)
+                ? scale
+                : 1.0;
+        }
+        catch
+        {
+            // 取不到显示器 DPI 时退回 1 倍，保证导出仍能成功。
+            return 1.0;
+        }
+    }
+
+    /// <summary>
+    /// 把主作业列表完整渲染为 PNG 文件。
+    /// </summary>
+    /// <remarks>
+    /// 关键点：作业列表内部的 <see cref="ScrollViewer"/> 只会在可视区域内布局内容，
+    /// 超出可视区域的部分根本不会被渲染（ScrollViewer 的模板会对内容做裁剪），
+    /// 所以直接渲染列表只能得到「当前能看到的这一屏」。
+    /// 这里把列表临时从主界面取下来，放进一个「宽度相同、高度不受限制」的宿主窗口重新布局，
+    /// 量出完整内容尺寸后渲染，最后把列表放回主界面。这样需要滚动才能看到的部分也会完整导出。
+    /// </remarks>
+    private void ExportHomeworkListToPng(string file)
+    {
+        // 确保列表已完成布局，否则量出来的尺寸可能还是旧值。
+        MainListView.UpdateLayout();
+
+        var grid = VisualTreeHelper.GetParent(MainListView) as System.Windows.Controls.Panel;
+        if (grid == null)
+            throw new InvalidOperationException("找不到作业列表的容器，无法导出。");
+
+        var listIndex = grid.Children.IndexOf(MainListView);
+        if (listIndex < 0)
+            throw new InvalidOperationException("找不到作业列表在容器中的位置，无法导出。");
+
+        // 保持列表当前的宽度（这样列数与界面上看到的一致），只放开高度限制。
+        var exportWidth = MainListView.ActualWidth;
+        if (double.IsNaN(exportWidth) || double.IsInfinity(exportWidth) || exportWidth <= 0)
+            throw new InvalidOperationException("作业列表没有可导出的内容。");
+
+        var originalWidth = MainListView.Width;
+        var originalHeight = MainListView.Height;
+        var originalClip = MainListView.Clip;
+        var originalClipToBounds = MainListView.ClipToBounds;
+        var originalHAlign = MainListView.HorizontalAlignment;
+        var originalVAlign = MainListView.VerticalAlignment;
+
+        Window? exportWindow = null;
+        try
+        {
+            // 1. 把列表从主界面取下来，挂到主窗口之外的独立宿主窗口。
+            grid.Children.RemoveAt(listIndex);
+
+            MainListView.Clip = null;
+            MainListView.ClipToBounds = false;
+            MainListView.Width = exportWidth;
+            MainListView.Height = double.NaN;
+            MainListView.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
+            MainListView.VerticalAlignment = System.Windows.VerticalAlignment.Top;
+
+            var exportHost = new Border
+            {
+                Width = exportWidth,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+                VerticalAlignment = System.Windows.VerticalAlignment.Top,
+                Child = MainListView
+            };
+
+            exportWindow = new Window
+            {
+                WindowStyle = WindowStyle.None,
+                ShowInTaskbar = false,
+                ShowActivated = false,
+                Left = -32000,
+                Top = -32000,
+                Width = exportWidth,
+                Height = 1000,
+                SizeToContent = SizeToContent.Manual,
+                Content = exportHost
+            };
+            exportWindow.Show();
+
+            // 2. 量出完整内容尺寸（宽度固定，高度不限）。
+            exportHost.Measure(new Size(exportWidth, double.PositiveInfinity));
+            var contentHeight = exportHost.DesiredSize.Height;
+            MainListView.Height = contentHeight;
+            exportHost.Arrange(new Rect(0, 0, exportWidth, contentHeight));
+            exportHost.UpdateLayout();
+            exportWindow.UpdateLayout();
+
+            var contentWidth = exportWidth;
+            if (double.IsNaN(contentHeight) || double.IsInfinity(contentHeight) || contentHeight <= 0)
+                throw new InvalidOperationException("作业列表没有可导出的内容。");
+
+            // 按显示器 DPI 放大输出，否则在高分屏上导出的图只有屏幕实际清晰度的一部分。
+            // 实现方式：把 RenderTargetBitmap 的 dpi 设为 96 * exportScale，并按该倍率放大位图尺寸。
+            // 注意**不能**再额外 PushTransform 一个缩放：dpi 参数本身就是一次缩放，
+            // 两者叠加会把内容放大 exportScale² 倍然后裁掉，反而丢掉右半边内容。
+            var exportScale = GetExportScale();
+
+            var bitmapWidth = (int)Math.Ceiling((contentWidth + ExportPadding * 2) * exportScale);
+            var bitmapHeight = (int)Math.Ceiling((contentHeight + ExportPadding * 2) * exportScale);
+
+            // RenderTargetBitmap 的上限保护（约 2.1 亿像素）。
+            const long maxPixels = 210_000_000;
+            if ((long)bitmapWidth * bitmapHeight > maxPixels)
+                throw new InvalidOperationException(
+                    $"作业内容过大（{bitmapWidth}×{bitmapHeight}），无法导出为单张图片。");
+
+            // 3. 渲染完整内容（坐标仍用 DIP，由 dpi 参数负责放大）。
+            var backgroundBrush = (System.Windows.Media.Brush)FindResource("MaterialDesignPaper");
+
+            var visual = new DrawingVisual();
+            using (var context = visual.RenderOpen())
+            {
+                context.DrawRectangle(backgroundBrush, null,
+                    new Rect(0, 0, contentWidth + ExportPadding * 2, contentHeight + ExportPadding * 2));
+
+                var contentBrush = new VisualBrush(MainListView)
+                {
+                    Stretch = Stretch.Fill,
+                    ViewboxUnits = BrushMappingMode.Absolute,
+                    Viewbox = new Rect(0, 0, contentWidth, contentHeight),
+                    ViewportUnits = BrushMappingMode.Absolute,
+                    Viewport = new Rect(ExportPadding, ExportPadding, contentWidth, contentHeight)
+                };
+                context.DrawRectangle(contentBrush, null,
+                    new Rect(ExportPadding, ExportPadding, contentWidth, contentHeight));
+            }
+
+            var dpi = 96d * exportScale;
+            var bitmap = new RenderTargetBitmap(bitmapWidth, bitmapHeight, dpi, dpi, PixelFormats.Default);
+            bitmap.Render(visual);
+
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+
+            using (var stream = new FileStream(file, FileMode.Create, FileAccess.Write))
+            {
+                encoder.Save(stream);
+            }
+
+            _logger.LogInformation("导出作业列表到 {FilePath} 作业数={Count} 尺寸={Width}x{Height} 缩放={Scale:F2}",
+                file, MainListView.Items.Count, bitmapWidth, bitmapHeight, exportScale);
+
+            ViewModel.SnackbarMessageQueue.Enqueue($"成功地导出到：{file}", "查看", () =>
+            {
+                // 启动系统默认程序打开导出的文件
+                Process.Start(new ProcessStartInfo()
+                {
+                    FileName = file,
+                    UseShellExecute = true
+                });
+            });
+        }
+        finally
+        {
+            // 4. 无论成功与否，都把列表放回主界面并还原布局，恢复正常的滚动显示。
+            if (exportWindow != null)
+            {
+                if (exportWindow.Content is Border host)
+                    host.Child = null;
+                exportWindow.Content = null;
+                exportWindow.Close();
+            }
+
+            MainListView.Width = originalWidth;
+            MainListView.Height = originalHeight;
+            MainListView.Clip = originalClip;
+            MainListView.ClipToBounds = originalClipToBounds;
+            MainListView.HorizontalAlignment = originalHAlign;
+            MainListView.VerticalAlignment = originalVAlign;
+
+            if (!grid.Children.Contains(MainListView))
+                grid.Children.Insert(Math.Min(listIndex, grid.Children.Count), MainListView);
+
+            grid.InvalidateMeasure();
+            grid.UpdateLayout();
+            MainListView.InvalidateMeasure();
+            MainListView.UpdateLayout();
+        }
+    }
+
+    /// <summary>
+    /// 找到承载指定元素的内容宿主，例如 <see cref="ScrollViewer"/> 模板中的
+    /// <see cref="ScrollContentPresenter"/>。
+    /// </summary>
+    private static ContentPresenter? FindContentHost(DependencyObject element)
+    {
+        for (var parent = VisualTreeHelper.GetParent(element); parent != null; parent = VisualTreeHelper.GetParent(parent))
+        {
+            if (parent is ContentPresenter { Content: not null } presenter &&
+                ReferenceEquals(presenter.Content, element))
+                return presenter;
+        }
+        return null;
     }
 
 
@@ -829,15 +1022,12 @@ public partial class MainWindow : Window
         }
     }
 
-    private void MainWindow_OnDragOver(object sender, DragEventArgs e)
-    {
-
-    }
 
     private void MainWindow_OnDragEnter(object sender, DragEventArgs e)
     {
         if (!e.Data.GetDataPresent(DataFormats.FileDrop))
             return;
+        _autoFit.RestoreBaseline();
         ViewModel.IsExpanded = false;
         ViewModel.IsUnlocked = false;
         SizeToContent = SizeToContent.Height;
@@ -870,6 +1060,7 @@ public partial class MainWindow : Window
     {
         _focusObserverService.FocusChanged -= FocusObserverServiceOnFocusChanged;
         ViewModel.PropertyChanged -= ViewModelOnPropertyChanged;
+        ViewModel.PropertyChanged -= _viewModelAutoFitHandler;
         ViewModel.PropertyChanging -= ViewModelOnPropertyChanging;
         StateChanged -= OnWindowStateChanged;
         StateChanged -= MainWindow_OnStateChanged;
@@ -890,6 +1081,7 @@ public partial class MainWindow : Window
 
         TrayIconView.TrayRightMouseUp -= TrayIconView_TrayMouseRightClick;
         TrayIconView.Dispose();
+        _autoFit.Dispose();
         base.OnClosed(e);
     }
 }

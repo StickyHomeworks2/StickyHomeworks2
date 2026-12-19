@@ -38,6 +38,7 @@ public class Settings : ObservableRecipient
     private bool _isBottom = true;
     private string _title = "作业";
     private double _maxPanelWidth = 350;
+    private bool _isAutoFitEnabled = true;
     private bool _isDebugShowInTaskBar = false;
     private bool _autooutwork = true;
     private bool _delayedCleanupEnabled = false;
@@ -248,6 +249,20 @@ public class Settings : ObservableRecipient
         {
             if (value.Equals(_maxPanelWidth)) return;
             _maxPanelWidth = value;
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>
+    /// 作业内容超出屏幕时自动向屏幕内扩宽窗口，内容减少后自动复原。
+    /// </summary>
+    public bool IsAutoFitEnabled
+    {
+        get => _isAutoFitEnabled;
+        set
+        {
+            if (value == _isAutoFitEnabled) return;
+            _isAutoFitEnabled = value;
             OnPropertyChanged();
         }
     }

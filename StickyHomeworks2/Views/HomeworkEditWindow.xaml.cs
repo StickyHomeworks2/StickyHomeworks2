@@ -54,6 +54,9 @@ public partial class HomeworkEditWindow : Window, INotifyPropertyChanged
     private RichTextBox _relatedRichTextBox = new();
     private System.Windows.Threading.DispatcherTimer? _selectionChangedDebounceTimer;
     private System.Windows.Threading.DispatcherTimer? _templateUiRefreshDebounceTimer;
+
+    /// <summary>已排队一次「把正文镜像进模型」的调度（同一轮内的多次输入合并成一次）。</summary>
+    private bool _mirrorQueued;
     public MainWindow MainWindow { get; }
     public SettingsService SettingsService { get; }
     public TimeMachineService TimeMachineService { get; }
@@ -86,6 +89,7 @@ public partial class HomeworkEditWindow : Window, INotifyPropertyChanged
         _selectionChangedDebounceTimer = null;
         _templateUiRefreshDebounceTimer?.Stop();
         _templateUiRefreshDebounceTimer = null;
+
         ViewModel.BeforeTextPointerStart = null;
         ViewModel.BeforeTextPointerEnd = null;
         IsOpened = false;
@@ -574,6 +578,18 @@ public partial class HomeworkEditWindow : Window, INotifyPropertyChanged
             _templateUiRefreshDebounceTimer.Stop();
 
         _templateUiRefreshDebounceTimer.Start();
+
+        // 输入后立刻把正文镜像进模型（同一次消息循环里的多次输入合并为一次），
+        // 不再等 300ms 防抖：这段时间内强杀/断电会让内容只留在控件里而丢失。
+        if (!_mirrorQueued)
+        {
+            _mirrorQueued = true;
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                _mirrorQueued = false;
+                MirrorDocumentToModel();
+            }));
+        }
     }
 
     private void UnregisterOldTextBox(RichTextBox richTextBox)
@@ -644,7 +660,20 @@ public partial class HomeworkEditWindow : Window, INotifyPropertyChanged
         // 备份由 MainWindow.ExitEditingMode 触发，此处不再重复调用
     }
 
-    private void SaveDocumentToHomework()
+    /// <summary>
+    /// 把编辑框里的正文写回模型。
+    /// </summary>
+    /// <param name="persist">
+    /// 是否立即落盘。打字过程中的镜像用 false —— 交给 <see cref="ProfileService"/> 自己的防抖去写，
+    /// 免得每敲几下就写一次文件。
+    /// </param>
+    /// <remarks>
+    /// 这里有个必须防的坑：绝不能用「空文档」覆盖掉已有的正文。
+    /// 新建作业时 <c>Homework.Content</c> 就是空串，若此时编辑框的绑定还没把内容应用上去，
+    /// 序列化出来的是一个空 FlowDocument，写进模型就会把整条作业的内容清掉
+    /// （重启后表现为「作业只剩一个空白占位行」）。
+    /// </remarks>
+    private void SaveDocumentToHomework(bool persist = true)
     {
         if (RelatedRichTextBox == null)
             return;
@@ -657,23 +686,69 @@ public partial class HomeworkEditWindow : Window, INotifyPropertyChanged
         if (string.IsNullOrEmpty(xaml))
             return;
 
+        var homeworkControl = FindParentHomeworkControl(RelatedRichTextBox);
+        if (homeworkControl?.Homework == null)
+            return;
+
+        // 编辑框当前是空文档，模型里原本有内容，且这批 DocumentXaml 还没成功应用到控件上 → 说明正文还没同步，
+        // 这次序列化不可信，直接放弃。已装载过文档后用户主动删空则允许保存（删除全部内容也要生效）。
+        if (IsEmptyDocumentXaml(xaml) && !behavior.HasAppliedDocument
+            && !string.IsNullOrWhiteSpace(homeworkControl.Homework.Content))
+            return;
+
         // 清空 TextPointer，防止 Document 被替换后 SelectionChanged 使用失效指针
         ViewModel.BeforeTextPointerStart = null;
         ViewModel.BeforeTextPointerEnd = null;
 
-        var homeworkControl = FindParentHomeworkControl(RelatedRichTextBox);
-        if (homeworkControl?.Homework != null)
+        behavior.SuppressDocumentXamlApply = true;
+        try
         {
-            behavior.SuppressDocumentXamlApply = true;
-            try
+            homeworkControl.Homework.Content = xaml;
+            if (persist)
             {
-                homeworkControl.Homework.Content = xaml;
-            }
-            finally
-            {
-                behavior.SuppressDocumentXamlApply = false;
+                // 正文写回模型后立即落盘：这一步不依赖任何 UI 操作，
+                // 否则异常退出时最后一段编辑就会丢失。
+                AppEx.GetService<ProfileService>().SaveProfile();
             }
         }
+        finally
+        {
+            behavior.SuppressDocumentXamlApply = false;
+        }
+    }
+
+    /// <summary>判断序列化出来的 XAML 是不是一个「没有任何可见内容」的文档。</summary>
+    private static bool IsEmptyDocumentXaml(string xaml)
+    {
+        if (string.IsNullOrEmpty(xaml))
+            return true;
+
+        // 只保留标签之间的文字，若为空则视为空文档（不依赖 XAML 解析，避免异常开销）。
+        var textLength = 0;
+        var inTag = false;
+        foreach (var ch in xaml)
+        {
+            if (ch == '<') { inTag = true; continue; }
+            if (ch == '>') { inTag = false; continue; }
+            if (!inTag && !char.IsWhiteSpace(ch))
+                textLength++;
+        }
+        return textLength == 0;
+    }
+
+    /// <summary>
+    /// 打字过程中把正文持续镜像进模型（防抖）。
+    /// 没有这一步时，正文只留在 RichTextBox 里，一旦进程被强制结束，
+    /// 磁盘上留存的仍是「新建时的空作业」，重启后就只剩一个空白占位行。
+    /// </summary>
+    private void MirrorDocumentToModel()
+    {
+        // 只有正在这个编辑框里打字时才镜像，避免绑定刷新等时机把内容误写回去。
+        if (RelatedRichTextBox == null || !RelatedRichTextBox.IsLoaded ||
+            !RelatedRichTextBox.IsKeyboardFocusWithin)
+            return;
+
+        SaveDocumentToHomework(persist: false);
     }
 
     private static StickyHomeworks.Behaviors.RichTextBoxBindingBehavior? FindRichTextBoxBindingBehavior(RichTextBox richTextBox)
